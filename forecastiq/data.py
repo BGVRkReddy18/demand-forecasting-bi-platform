@@ -44,20 +44,88 @@ def _diwali_shape(days_from_major: np.ndarray) -> np.ndarray:
     return build + hang
 
 
-def generate(seed: int = C.SEED) -> dict:
-    """Return dict(sales, future, products, stores, truth).
+REF_HORIZON = 28          # block 1 is generated exactly as in version 1 of the project
 
-    sales  : observed daily history, one row per store x sku x day
-    future : known-in-advance covariates (price, promo, calendar) for the horizon
+
+def _series_frame(dates, store, prod, units, price, list_price, promo, discount, flag):
+    return pd.DataFrame(dict(
+        date=dates, store_id=store.store_id, sku_id=prod.sku_id, category=prod.category,
+        units=units, price=price, list_price=np.round(list_price, 2),
+        promo=promo, discount=discount, anomaly_truth=flag,
+    ))
+
+
+def _log_mu(prod, store, cp, years, dates, cal, price, promo, week_noise):
+    """The structural demand model (log scale) shared by both blocks."""
+    T = len(dates)
+    doy, dow = dates.dayofyear.values, dates.dayofweek.values
+    return (
+        np.log(prod.base_demand * store["size"])
+        + (store.growth + prod.life_trend) * years
+        + cp["weekend"] * np.isin(dow, [5, 6])
+        + 0.06 * (dow == 4)
+        + cp["yearly"] * np.cos(2 * np.pi * (doy - cp["peak_doy"]) / 365.25)
+        + 0.3 * cp["yearly"] * np.cos(4 * np.pi * (doy - cp["peak_doy"]) / 365.25)
+        + cp["elasticity"] * np.log(price / prod.base_price)
+        + cp["promo_lift"] * promo
+        + cp["diwali"] * _diwali_shape(cal.days_from_major.values)
+        + 0.12 * ((cal.days_from_holiday.values >= -1) & (cal.days_from_holiday.values <= 0))
+        + 0.05 * (dates.day.values <= 3)                 # payday effect
+        + np.repeat(week_noise, 7)[:T]
+    )
+
+
+def _promotions(rng, T, cal):
+    """~8 promotion windows a year, more likely in the two weeks before Diwali."""
+    promo, discount = np.zeros(T, dtype=int), np.zeros(T)
+    weight = 1 + 3 * ((cal.days_from_major.values > -14) & (cal.days_from_major.values <= 0))
+    n_promos = int(rng.poisson(8 * T / 365.25))
+    starts = rng.choice(T, size=n_promos, replace=False, p=weight / weight.sum())
+    for st in starts:
+        ln = int(rng.integers(4, 11))
+        promo[st:st + ln] = 1
+        discount[st:st + ln] = rng.choice([0.10, 0.15, 0.20, 0.25, 0.30])
+    return promo, discount
+
+
+def _inject(rng, units, flag, n_events, lo, hi, dates, store, prod, out):
+    """Plant stock-outs and demand spikes; record where (the ground truth)."""
+    for _ in range(n_events):
+        t0 = int(rng.integers(lo, hi))
+        if rng.random() < 0.5:                           # stock-out
+            ln = int(rng.integers(2, 6))
+            units[t0:t0 + ln] = 0
+            kind = "stockout"
+        else:                                            # demand spike
+            ln = int(rng.integers(1, 3))
+            units[t0:t0 + ln] = np.round(units[t0:t0 + ln] * rng.uniform(2.5, 4.0) + 3)
+            kind = "spike"
+        flag[t0:t0 + ln] = 1
+        out.append(dict(store_id=store.store_id, sku_id=prod.sku_id, date=dates[t0], length=ln, kind=kind))
+
+
+def generate(seed: int = C.SEED, end: str | None = None) -> dict:
+    """Return dict(sales, future, products, stores, on_hand, truth, calendar).
+
+    The simulated world runs from START to SIM_END and never changes once
+    generated, exactly like real sales that have already happened. A run only
+    *observes* it up to `end` (default: yesterday), so tomorrow's run sees one
+    more day of history and the past stays identical.
+
+    Block 1 (START to 28 Nov 2026) is generated exactly as in the first version
+    of the project, so the reference results stay reproducible. Block 2 (after
+    that, up to SIM_END) continues every series with its own random stream.
+
+    sales  : observed daily history up to `end`, one row per store x sku x day
+    future : known-in-advance covariates (price, promo, calendar) for the next HORIZON days
     truth  : generator parameters used later to validate the analytics
     """
+    end = pd.Timestamp(end or C.END)
     rng = np.random.default_rng(seed)
-    hist_dates = pd.date_range(C.START, C.END, freq="D")
-    dates = pd.date_range(C.START, periods=len(hist_dates) + C.HORIZON, freq="D")
+    hist_dates = pd.date_range(C.START, C.REF_END, freq="D")
+    dates = pd.date_range(C.START, periods=len(hist_dates) + REF_HORIZON, freq="D")
     T = len(dates)
     cal = holiday_frame(dates)
-    doy = dates.dayofyear.values
-    dow = dates.dayofweek.values
     years = np.arange(T) / 365.25
 
     # ---- product master -------------------------------------------------
@@ -80,7 +148,8 @@ def generate(seed: int = C.SEED) -> dict:
     products = pd.DataFrame(prods)
     stores = pd.DataFrame(C.STORES, columns=["store_id", "city", "region", "size", "growth"])
 
-    frames, anomalies = [], []
+    # ---- block 1: identical to version 1 ------------------------------------
+    frames, anomalies, ar_last = [], [], {}
     for _, s in stores.iterrows():
         store_week_noise = rng.normal(0, 0.03, T // 7 + 2)
         for _, p in products.iterrows():
@@ -90,86 +159,81 @@ def generate(seed: int = C.SEED) -> dict:
             list_price = p.base_price * (1 + 0.05 * np.floor(years))
             jitter = rng.choice([-0.04, -0.02, 0, 0, 0, 0.02, 0.04], T // 7 + 2)
             list_price = list_price * (1 + np.repeat(jitter, 7)[:T])
-
-            # promotion calendar: ~8 windows a year, more likely pre-festival
-            promo = np.zeros(T, dtype=int)
-            discount = np.zeros(T)
-            weight = 1 + 3 * ((cal.days_from_major.values > -14) & (cal.days_from_major.values <= 0))
-            n_promos = int(rng.poisson(8 * T / 365.25))
-            starts = rng.choice(T, size=n_promos, replace=False, p=weight / weight.sum())
-            for st in starts:
-                ln = int(rng.integers(4, 11))
-                promo[st:st + ln] = 1
-                discount[st:st + ln] = rng.choice([0.10, 0.15, 0.20, 0.25, 0.30])
+            promo, discount = _promotions(rng, T, cal)
             price = np.round(list_price * (1 - discount), 2)
 
-            # structural demand model (log-linear)
-            log_mu = (
-                np.log(p.base_demand * s["size"])
-                + (s.growth + p.life_trend) * years
-                + cp["weekend"] * np.isin(dow, [5, 6])
-                + 0.06 * (dow == 4)
-                + cp["yearly"] * np.cos(2 * np.pi * (doy - cp["peak_doy"]) / 365.25)
-                + 0.3 * cp["yearly"] * np.cos(4 * np.pi * (doy - cp["peak_doy"]) / 365.25)
-                + cp["elasticity"] * np.log(price / p.base_price)
-                + cp["promo_lift"] * promo
-                + cp["diwali"] * _diwali_shape(cal.days_from_major.values)
-                + 0.12 * ((cal.days_from_holiday.values >= -1) & (cal.days_from_holiday.values <= 0))
-                + 0.05 * (dates.day.values <= 3)                 # payday effect
-                + np.repeat(store_week_noise, 7)[:T]
-            )
+            log_mu = _log_mu(p, s, cp, years, dates, cal, price, promo, store_week_noise)
             ar = np.zeros(T)
             eps = rng.normal(0, 0.10, T)
             for t in range(1, T):
                 ar[t] = 0.6 * ar[t - 1] + eps[t]
+            ar_last[(s.store_id, p.sku_id)] = ar[-1]
             mu = np.exp(log_mu + ar)
             r = 20.0                                             # NB dispersion
             units = rng.negative_binomial(r, r / (r + mu)).astype(float)
 
-            # inject anomalies into observed history only
             flag = np.zeros(T, dtype=int)
-            H = len(hist_dates)
-            for _ in range(int(rng.poisson(3))):
-                t0 = int(rng.integers(60, H - 5))
-                if rng.random() < 0.5:                           # stock-out
-                    ln = int(rng.integers(2, 6))
-                    units[t0:t0 + ln] = 0
-                    kind = "stockout"
-                else:                                            # demand spike
-                    ln = int(rng.integers(1, 3))
-                    units[t0:t0 + ln] = np.round(units[t0:t0 + ln] * rng.uniform(2.5, 4.0) + 3)
-                    kind = "spike"
-                flag[t0:t0 + ln] = 1
-                anomalies.append(dict(store_id=s.store_id, sku_id=p.sku_id,
-                                      date=dates[t0], length=ln, kind=kind))
+            _inject(rng, units, flag, int(rng.poisson(3)), 60, len(hist_dates) - 5, dates, s, p, anomalies)
+            frames.append(_series_frame(dates, s, p, units, price, list_price, promo, discount, flag))
 
-            frames.append(pd.DataFrame(dict(
-                date=dates, store_id=s.store_id, sku_id=p.sku_id, category=p.category,
-                units=units, price=price, list_price=np.round(list_price, 2),
-                promo=promo, discount=discount, anomaly_truth=flag,
-            )))
+    # inventory cover multipliers (drawn here so block 1 stays identical to version 1)
+    n_series = len(stores) * len(products)
+    cover = np.exp(rng.normal(np.log(26), 0.65, n_series))
 
+    # ---- block 2: the world keeps going, one independent stream per series ----
+    dates2 = pd.date_range(dates[-1] + pd.Timedelta(days=1), C.SIM_END, freq="D")
+    T2 = len(dates2)
+    cal2 = holiday_frame(dates2)
+    years2 = (T + np.arange(T2)) / 365.25
+    for si, (_, s) in enumerate(stores.iterrows()):
+        week_noise2 = np.random.default_rng([seed, 2, si]).normal(0, 0.03, T2 // 7 + 2)
+        for pi, (_, p) in enumerate(products.iterrows()):
+            r2 = np.random.default_rng([seed, 3, si, pi])
+            cp = C.CATEGORIES[p.category]
+            list_price = p.base_price * (1 + 0.05 * np.floor(years2))
+            jitter = r2.choice([-0.04, -0.02, 0, 0, 0, 0.02, 0.04], T2 // 7 + 2)
+            list_price = list_price * (1 + np.repeat(jitter, 7)[:T2])
+            promo, discount = _promotions(r2, T2, cal2)
+            price = np.round(list_price * (1 - discount), 2)
+
+            log_mu = _log_mu(p, s, cp, years2, dates2, cal2, price, promo, week_noise2)
+            ar = np.zeros(T2)
+            eps = r2.normal(0, 0.10, T2)
+            prev = ar_last[(s.store_id, p.sku_id)]
+            for t in range(T2):
+                prev = 0.6 * prev + eps[t]
+                ar[t] = prev
+            mu = np.exp(log_mu + ar)
+            units = r2.negative_binomial(20.0, 20.0 / (20.0 + mu)).astype(float)
+
+            flag = np.zeros(T2, dtype=int)
+            _inject(r2, units, flag, int(r2.poisson(T2 / 365.25)), 0, T2 - 5, dates2, s, p, anomalies)
+            frames.append(_series_frame(dates2, s, p, units, price, list_price, promo, discount, flag))
+
+    all_dates = dates.append(dates2)
     full = pd.concat(frames, ignore_index=True)
-    full["unit_cost"] = full["sku_id"].map(
-        (products.set_index("sku_id").base_price * (1 - products.set_index("sku_id").margin)).round(2))
+    full = full[full["date"] <= end + pd.Timedelta(days=C.HORIZON)]
+    cost = (products.set_index("sku_id").base_price * (1 - products.set_index("sku_id").margin)).round(2)
+    full["unit_cost"] = full["sku_id"].map(cost)
     full["series_id"] = full["store_id"] + "|" + full["sku_id"]
-    full = full.merge(cal.drop(columns="holiday_name").rename_axis("date").reset_index(), on="date")
+    calendar = holiday_frame(all_dates)
+    full = full.merge(calendar.drop(columns="holiday_name").rename_axis("date").reset_index(), on="date")
     full = full.sort_values(["series_id", "date"]).reset_index(drop=True)
 
-    is_future = full["date"] > pd.Timestamp(C.END)
+    is_future = full["date"] > end
     sales = full[~is_future].reset_index(drop=True)
     future = full[is_future].drop(columns=["units", "anomaly_truth"]).reset_index(drop=True)
     sales["revenue"] = sales["units"] * sales["price"]
 
     # inventory snapshot at the end of history
-    recent = sales[sales.date > pd.Timestamp(C.END) - pd.Timedelta(days=28)].groupby("series_id").units.mean()
-    cover = np.exp(rng.normal(np.log(26), 0.65, len(recent)))
-    on_hand = pd.Series(np.round(recent.values * cover), index=recent.index, name="on_hand")
+    recent = sales[sales.date > end - pd.Timedelta(days=28)].groupby("series_id").units.mean()
+    on_hand = pd.Series(np.round(recent.values * cover[:len(recent)]), index=recent.index, name="on_hand")
 
+    events = pd.DataFrame(anomalies)
     truth = dict(
         elasticity={k: v["elasticity"] for k, v in C.CATEGORIES.items()},
         promo_lift={k: v["promo_lift"] for k, v in C.CATEGORIES.items()},
-        anomalies=pd.DataFrame(anomalies),
+        anomalies=events[events["date"] <= end].reset_index(drop=True),
     )
     return dict(sales=sales, future=future, products=products, stores=stores,
-                on_hand=on_hand, truth=truth, calendar=cal)
+                on_hand=on_hand, truth=truth, calendar=calendar)

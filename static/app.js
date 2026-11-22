@@ -85,7 +85,7 @@
             <div id="c-total"></div></div>
           <div class="card"><h2>Biggest expected movers</h2><p class="sub">Forecast units for the next 28 days vs the last 28.</p><div id="t-movers"></div></div>
         </div>
-        <div class="card"><h2>Monthly revenue by category</h2><p class="sub">Three years of history. Hover for the breakdown.</p>
+        <div class="card"><h2>Monthly revenue by category</h2><p class="sub">Last 36 months. Hover for the breakdown; the latest month may be partial.</p>
           ${legend(META.categories.map((c) => ({ name: c, color: catColor(c), box: true })))}<div id="c-month"></div></div>
         <div class="grid g2">
           <div class="card"><h2>Categories</h2><p class="sub">Last 28 days, year-on-year, and the forecast for the next 28.</p><div id="t-cat"></div></div>
@@ -173,6 +173,151 @@
     bt.addEventListener("change", draw);
     $("#f-csv").addEventListener("click", () => current && csvDownload(`forecast_${current.key.replace(/\W+/g, "_")}.csv`,
       [["date", "forecast", "lower_80", "upper_80"]].concat(current.fc_dates.map((d, i) => [d, current.forecast[i], current.lo[i], current.hi[i]]))));
+    fill();
+    await draw();
+  }
+
+
+  // ----------------------------------------------------------------- trends
+  const DAY = 86400000;
+  const toTime = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+  const toStr = (t) => new Date(t).toISOString().slice(0, 10);
+  const monthKey = (t) => toStr(t).slice(0, 7);
+  const monthLabel = (k) => `${MONTHS[+k.slice(5, 7) - 1]} ${k.slice(0, 4)}`;
+
+  /* Group daily values into days, weeks (Mon-Sun) or calendar months. */
+  function buckets(start, values, from, to, view) {
+    const out = [];
+    for (let t = from; t <= to; t += DAY) {
+      const i = Math.round((t - start) / DAY);
+      const d = new Date(t);
+      let key;
+      if (view === "day") key = toStr(t);
+      else if (view === "week") key = toStr(t - ((d.getUTCDay() + 6) % 7) * DAY);
+      else key = monthKey(t);
+      let b = out[out.length - 1];
+      if (!b || b.key !== key) { b = { key, from: t, to: t, value: 0, days: 0 }; out.push(b); }
+      b.to = t; b.value += values[i] || 0; b.days += 1;
+    }
+    out.forEach((b) => {
+      const full = b.days === (view === "day" ? 1 : view === "week" ? 7 : new Date(Date.UTC(+b.key.slice(0, 4), +b.key.slice(5, 7), 0)).getUTCDate());
+      b.partial = !full;
+      b.label = view === "month" ? monthLabel(b.key) : view === "week" ? `Week of ${dLong(b.key)}` : dLong(b.key);
+    });
+    return out;
+  }
+
+  /* Sum of daily values between two times (inclusive), or null if outside history. */
+  function rangeSum(start, values, from, to) {
+    const i0 = Math.round((from - start) / DAY), i1 = Math.round((to - start) / DAY);
+    if (i0 < 0 || i1 >= values.length) return null;
+    let s = 0;
+    for (let i = i0; i <= i1; i++) s += values[i];
+    return s;
+  }
+
+  /* Same period one year earlier: same weekday for days/weeks, same calendar month for months. */
+  function lastYear(start, values, b, view) {
+    if (view !== "month") return rangeSum(start, values, b.from - 364 * DAY, b.to - 364 * DAY);
+    const d = new Date(b.from), y = d.getUTCFullYear() - 1, m = d.getUTCMonth();
+    const from = Date.UTC(y, m, 1);
+    return rangeSum(start, values, from, from + (b.days - 1) * DAY);
+  }
+
+  async function trends() {
+    const levels = [["total", "All stores"], ["region", "Region"], ["category", "Category"], ["store", "Store"], ["series", "SKU × store"]];
+    const periods = [["3m", "Last 3 months"], ["6m", "Last 6 months"], ["12m", "Last 12 months"], ["ytd", "This year"], ["all", "All history"], ["custom", "Choose months"]];
+    view.innerHTML = `
+      <div class="stack"><div class="card">
+        <div class="controls">
+          <label>Level<select id="t-level">${levels.map((l) => `<option value="${l[0]}">${l[1]}</option>`).join("")}</select></label>
+          <label>Selection<select id="t-node"></select></label>
+          <label>Measure<select id="t-measure"><option value="revenue">Revenue (₹)</option><option value="units">Units sold</option></select></label>
+          <label>Group by<select id="t-view"><option value="month">Month</option><option value="week">Week</option><option value="day">Day</option></select></label>
+          <label>Period<select id="t-period">${periods.map((x) => `<option value="${x[0]}">${x[1]}</option>`).join("")}</select></label>
+          <label id="t-from-l" hidden>From<input type="month" id="t-from"></label>
+          <label id="t-to-l" hidden>To<input type="month" id="t-to"></label>
+          <label class="check"><input type="checkbox" id="t-ly" checked> Compare with last year</label>
+          <button class="btn right" id="t-csv" type="button">Download CSV</button>
+        </div>
+        <div class="note" id="t-note" style="margin-bottom:12px"></div>
+        <div id="t-legend"></div><div id="c-trend"></div>
+      </div>
+      <div class="grid g-kpi" id="t-kpis"></div>
+      <div class="card"><h2>Period by period</h2><p class="sub" id="t-sub"></p><div class="scroll" style="max-height:420px" id="t-table"></div></div>
+      </div>`;
+    const levelSel = $("#t-level"), nodeSel = $("#t-node");
+    $("#t-period").value = "12m";
+    let rows = [];
+    const fill = () => {
+      nodeSel.innerHTML = META.nodes.filter((n) => n.level === levelSel.value).map((n) => `<option value="${esc(n.id)}">${esc(n.label)}</option>`).join("");
+      nodeSel.disabled = levelSel.value === "total";
+    };
+    const draw = async () => {
+      const h = await api("/api/history?node=" + encodeURIComponent(nodeSel.value));
+      const measure = $("#t-measure").value, vw = $("#t-view").value, period = $("#t-period").value, ly = $("#t-ly").checked;
+      const vals = h[measure], start = toTime(h.start), end = toTime(h.end);
+      const fmt = measure === "revenue" ? inr : (v) => num(v);
+      const unit = measure === "revenue" ? "revenue" : "units sold";
+      ["#t-from-l", "#t-to-l"].forEach((id) => { $(id).hidden = period !== "custom"; });
+      $("#t-from").min = $("#t-to").min = h.start.slice(0, 7);
+      $("#t-from").max = $("#t-to").max = h.end.slice(0, 7);
+      if (!$("#t-from").value) $("#t-from").value = monthKey(end - 365 * DAY);
+      if (!$("#t-to").value) $("#t-to").value = h.end.slice(0, 7);
+
+      const e = new Date(end);
+      let from = { "3m": Date.UTC(e.getUTCFullYear(), e.getUTCMonth() - 2, 1), "6m": Date.UTC(e.getUTCFullYear(), e.getUTCMonth() - 5, 1),
+        "12m": Date.UTC(e.getUTCFullYear(), e.getUTCMonth() - 11, 1), ytd: Date.UTC(e.getUTCFullYear(), 0, 1), all: start }[period];
+      let to = end;
+      if (period === "custom") {
+        const f = $("#t-from").value || h.start.slice(0, 7), t = $("#t-to").value || h.end.slice(0, 7);
+        from = Date.UTC(+f.slice(0, 4), +f.slice(5, 7) - 1, 1);
+        to = Math.min(end, Date.UTC(+t.slice(0, 4), +t.slice(5, 7), 0));
+        if (from > to) [from, to] = [Date.UTC(+t.slice(0, 4), +t.slice(5, 7) - 1, 1), Math.min(end, Date.UTC(+f.slice(0, 4), +f.slice(5, 7), 0))];
+      }
+      from = Math.max(from, start);
+      if (vw === "day" && to - from > 400 * DAY) { $("#t-view").value = "week"; return draw(); }
+
+      const bs = buckets(start, vals, from, to, vw);
+      bs.forEach((b) => { b.ly = lastYear(start, vals, b, vw); b.change = b.ly ? b.value / b.ly - 1 : null; });
+      rows = bs;
+      const total = bs.reduce((a, b) => a + b.value, 0), days = Math.round((to - from) / DAY) + 1;
+      const prev = rangeSum(start, vals, from - days * DAY, from - DAY);
+      const lyTotal = bs.every((b) => b.ly != null) ? bs.reduce((a, b) => a + b.ly, 0) : null;
+      const full = bs.filter((b) => !b.partial);
+      const best = (full.length ? full : bs).reduce((a, b) => (b.value / b.days > a.value / a.days ? b : a));
+      const word = { day: "day", week: "week", month: "month" }[vw];
+
+      $("#t-note").innerHTML = `<b>${esc(nodeSel.options[nodeSel.selectedIndex].text)}, ${dLong(toStr(from))} – ${dLong(toStr(to))}.</b> ` +
+        `Total ${unit}: ${fmt(total)}` + (lyTotal ? `, ${total >= lyTotal ? "up" : "down"} ${Math.abs((total / lyTotal - 1) * 100).toFixed(1)}% on the same period last year` : "") +
+        `. Strongest ${word}: ${esc(best.label)}` + (bs.some((b) => b.partial) ? `. Partial ${word}s are marked; their totals cover fewer days.` : ".");
+      $("#t-kpis").innerHTML =
+        kpi(`Total ${unit}`, fmt(total), `${num(days)} days`) +
+        kpi(`Average per day`, fmt(total / days), measure === "revenue" ? `${inr(total / days * 30.4)} a month` : `${num(total / days * 7)} a week`) +
+        kpi("Vs the period before", prev == null ? "-" : delta(total / prev - 1), prev == null ? "not enough history" : `previous ${num(days)} days: ${fmt(prev)}`) +
+        kpi("Vs same period last year", lyTotal == null ? "-" : delta(total / lyTotal - 1), lyTotal == null ? "history starts too late" : `last year: ${fmt(lyTotal)}`);
+
+      const x = bs.map((b) => b.key), xFmt = vw === "month" ? (k) => monthLabel(k) : (k) => dShort(k);
+      const items = [{ name: `This period`, color: SERIES[0], box: vw === "month" }];
+      if (ly) items.push({ name: "Same period last year", color: "var(--neutral)", box: vw === "month", dash: vw !== "month" });
+      $("#t-legend").innerHTML = legend(items);
+      const series = [{ name: "This period", color: SERIES[0], values: bs.map((b) => b.value) }];
+      if (ly) series.push({ name: "Last year", color: "var(--neutral)", values: bs.map((b) => b.ly), dash: "5 4", width: 1.6 });
+      if (vw === "month") Charts.bar($("#c-trend"), { categories: x, series: ly ? [series[1], series[0]] : series, yFmt: fmt, xFmt, xTip: (k) => monthLabel(k), height: 300, labelWidth: 62 });
+      else Charts.line($("#c-trend"), { x, series, yFmt: fmt, xFmt, xTip: (k) => (vw === "week" ? `Week of ${dLong(k)}` : dLong(k)), height: 300 });
+
+      $("#t-sub").textContent = `${bs.length} ${word}s. Change compares each ${word} with the same ${word} a year earlier.`;
+      table($("#t-table"), [
+        { key: "label", label: word[0].toUpperCase() + word.slice(1), fmt: (v, r) => esc(v) + (r.partial ? '<span class="tag">partial</span>' : "") },
+        { key: "value", label: measure === "revenue" ? "Revenue" : "Units", num: 1, fmt },
+        { key: "ly", label: "Last year", num: 1, fmt: (v) => (v == null ? "-" : fmt(v)) },
+        { key: "change", label: "Change", num: 1, fmt: (v) => (v == null ? "-" : delta(v)) },
+      ], bs.slice().reverse());
+    };
+    levelSel.addEventListener("change", () => { fill(); draw(); });
+    ["#t-node", "#t-measure", "#t-view", "#t-period", "#t-ly", "#t-from", "#t-to"].forEach((id) => $(id).addEventListener("change", draw));
+    $("#t-csv").addEventListener("click", () => csvDownload(`trend_${nodeSel.value.replace(/\W+/g, "_")}.csv`,
+      [["period", "from", "to", "days", $("#t-measure").value, "last_year"]].concat(rows.map((b) => [b.key, toStr(b.from), toStr(b.to), b.days, b.value, b.ly == null ? "" : b.ly]))));
     fill();
     await draw();
   }
@@ -464,6 +609,8 @@
       </ul>
       <h2>Architecture</h2>
       <p>An offline pipeline (<code>python -m forecastiq.pipeline</code>) trains, backtests and writes JSON artifacts. A Flask API serves them and this dependency-free front end renders them, so the web tier starts in about a second and runs on a free 512 MB instance. Charts are hand-written SVG.</p>
+      <h2>Daily updates</h2>
+      <p>Every night a scheduled GitHub Action adds the previous day's sales, re-runs the full backtest, retrains on the last three years and forecasts the next ${META.horizon} days. The results are published to the repository's <code>data</code> branch, and this server downloads them automatically, so the dashboard always forecasts from today without being redeployed. The simulated history keeps growing one day at a time and past days never change.</p>
       <h2>Limits</h2>
       <ul><li>Simulated data is cleaner than real point-of-sale data: no assortment changes, returns or missing days.</li>
       <li>The what-if simulator assumes constant elasticity and no cross-product cannibalisation.</li>
@@ -475,6 +622,7 @@
   const PAGES = {
     overview: [overview, "Overview", "Where the business stands and where demand is heading."],
     forecast: [forecast, "Forecast explorer", "Drill from the whole business down to one SKU in one store."],
+    trends: [trends, "Trends & history", "Look back at any month, week or day, and compare it with last year."],
     models: [models, "Model performance", "How accurate the forecasts are, measured out of sample."],
     inventory: [inventory, "Inventory planning", "What to reorder, how much, and where stock is stuck."],
     pricing: [pricing, "Pricing & promotions", "How demand responds to price, and what a change would do."],
@@ -503,7 +651,7 @@
   (async () => {
     try {
       META = await api("/api/meta");
-      $("#stamp").textContent = `Models trained ${META.generated_at}. History ${dLong(META.history[0])} – ${dLong(META.history[1])}.`;
+      $("#stamp").textContent = `Data up to ${dLong(META.history[1])}, refreshed daily. Models trained ${META.generated_at}.`;
       go();
     } catch (e) { view.innerHTML = `<div class="card"><p class="err">${esc(e.message)}</p></div>`; }
   })();

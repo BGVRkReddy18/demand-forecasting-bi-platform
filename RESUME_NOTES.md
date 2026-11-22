@@ -1,6 +1,6 @@
 # Resume and interview notes
 
-Every number below comes from `artifacts/performance.json` and the test suite. If you retrain or change the model, update them.
+Every number below comes from the reference run (data up to 31 Oct 2026; reproduce with `FORECASTIQ_END=2026-10-31 python -m forecastiq.pipeline`) and the test suite. The live site retrains nightly, so its numbers move slightly day to day; quote the reference run. If you retrain or change the model, update them.
 
 ## Resume entry
 
@@ -10,11 +10,12 @@ Every number below comes from `artifacts/performance.json` and the test suite. I
 - Trained a global gradient-boosting model with a leakage-safe direct 28-day horizon and produced calibrated 80% prediction intervals using conformalised quantile regression (78.7% empirical coverage).
 - Implemented damped Holt-Winters from scratch in vectorised NumPy and an automated champion/challenger step that selects the production model on out-of-sample error.
 - Converted forecasts into decisions: ABC-XYZ segmentation, safety stock and reorder points sized from forecast error, and price elasticities estimated by Poisson regression with fixed effects and cluster-robust errors (recovered true values to within 0.06).
-- Shipped a Flask REST API and a dependency-free dashboard with hand-written SVG charts, deployed on a free 512 MB instance; 32 automated tests with CI.
+- Automated nightly retraining with GitHub Actions: each run adds the latest day of data, re-runs the backtest, retrains on a rolling 3-year window and publishes results that the live site picks up automatically, so forecasts always cover the next 28 days.
+- Shipped a Flask REST API and a dependency-free dashboard with hand-written SVG charts and a trends explorer for any past period, deployed on a free 512 MB instance; 41 automated tests with CI.
 
 Shorter, two-line version:
 
-- Built and deployed a demand forecasting platform (global gradient boosting, conformal prediction intervals, inventory and price-elasticity analytics) that cut error 34% against a seasonal-naive benchmark across 180 series; Flask API, custom dashboard, 32 tests, CI.
+- Built and deployed a self-updating demand forecasting platform (global gradient boosting, conformal prediction intervals, inventory and price-elasticity analytics, nightly automated retraining) that cut error 34% against a seasonal-naive benchmark across 180 series; Flask API, custom dashboard, 41 tests, CI.
 
 ## Say this clearly in interviews
 
@@ -32,9 +33,11 @@ The data is simulated. Say so before you are asked, and explain why it is useful
 8. **What would change with real data?** Missing days, assortment changes, stock-outs censoring true demand, hierarchy reconciliation (MinT), and a retraining schedule with drift monitoring.
 9. **Why 25.9% WAPE and not lower?** At SKU-store-day grain most of the remaining error is count noise. The same forecasts have 11.7% WAPE at SKU-day and 3.5% at total-day.
 
+10. **"Is it real time?"** It updates daily, not by the second: a scheduled job adds the previous day's sales, retrains and publishes; the website downloads the newest results automatically. That's batch scoring, which is how most retail forecasting runs. The sales themselves are simulated one day at a time.
+11. **"How does the website get new results without redeploying?"** The job publishes one compressed file to a `data` branch; the server downloads it at start-up and checks every 30 minutes, swapping the results in one step and keeping the old ones if a download fails.
+
 ## Extensions worth doing
 
 - Run it on a public dataset (M5, Favorita, Rossmann) by replacing `forecastiq/data.py`.
 - Hierarchical reconciliation (MinT) instead of plain bottom-up.
 - Intermittent-demand methods (Croston, TSB) for the slow movers.
-- Scheduled retraining with GitHub Actions that commits fresh artifacts.

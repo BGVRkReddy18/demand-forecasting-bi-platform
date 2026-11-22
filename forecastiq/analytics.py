@@ -51,7 +51,7 @@ def breakdowns(sales: pd.DataFrame, fc: pd.DataFrame, stores: pd.DataFrame) -> d
     f = fc.merge(stores[["store_id", "city", "region"]], on="store_id").assign(frev=lambda d: d.forecast * d.price)
 
     month = s.assign(month=s.date.dt.to_period("M").astype(str))
-    monthly = month.groupby(["month", "category"]).revenue.sum().unstack().round(0)
+    monthly = month.groupby(["month", "category"]).revenue.sum().unstack().round(0).tail(36)
 
     def table(key):
         cur = s[s.date > end - w].groupby(key).revenue.sum()

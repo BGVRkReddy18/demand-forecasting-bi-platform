@@ -34,9 +34,11 @@ At the end you'll have done every part of the project with your own hands, and y
 
 To make this easy, there is a new folder in your project called **`playground/`** with one small Python file per step. You run them with one command each. Open any of them in a text editor to see the code. Each is about 20-30 lines, with comments.
 
+**About dates.** The live project moves forward one day every night (Step 17). So that your outputs match this workbook exactly, the practice scripts use a fixed **reference date**: data up to **31 October 2026**. That's what the line `os.environ.setdefault("FORECASTIQ_END", "2026-10-31")` near the top of each script does.
+
 ## How long it takes
 
-About **3-4 hours** in total. Do one or two steps a day if you like. Steps 0-1 are setup, 2-10 are the data science, 11-13 the software, 14-16 deployment.
+About **3-4 hours** in total. Do one or two steps a day if you like. Steps 0-1 are setup, 2-10 are the data science, 11-13 the software, 14-17 deployment and automation.
 
 ## The map
 
@@ -59,6 +61,7 @@ About **3-4 hours** in total. Do one or two steps a day if you like. Steps 0-1 a
 | 14 | Put it on GitHub | deployment |
 | 15 | Deploy on Render | deployment |
 | 16 | Change something and redeploy | deployment |
+| 17 | Switch on the daily updates | automation |
 
 
 # Step 0. Set up your Mac
@@ -145,7 +148,7 @@ pip install -r requirements-train.txt
 | `artifacts/` | 7 result files the website reads |
 | `app.py` | the backend (web server) |
 | `templates/`, `static/` | the frontend (web page, styles, JavaScript) |
-| `tests/` | 32 automatic checks |
+| `tests/` | 41 automatic checks |
 | `playground/` | your practice scripts for this workbook |
 | `requirements.txt`, `render.yaml`, `Dockerfile`, `Procfile` | deployment files |
 | `README.md`, `RESUME_NOTES.md`, `PROJECT_GUIDE.pdf` | documentation |
@@ -161,10 +164,10 @@ pytest -q
 **You should see** a row of dots, then:
 
 ```
-32 passed in 10.02s
+41 passed in 22.96s
 ```
 
-**What just happened:** `pytest` found every function starting with `test_` inside the `tests/` folder and ran them. Each one checks something (the data has the right size, the model beats the simple method, the website answers...). 32 green checks means your copy works exactly like ours.
+**What just happened:** `pytest` found every function starting with `test_` inside the `tests/` folder and ran them. Each one checks something (the data has the right size, the model beats the simple method, the website answers...). 41 green checks means your copy works exactly like ours.
 
 > **Problem we faced:** none here, but this step is how you catch setup problems early. If you see `ModuleNotFoundError`, your venv isn't active (see the "Remember" box in Step 0).
 
@@ -489,11 +492,13 @@ The code: `class GlobalGBM` in `forecastiq/models.py`, using scikit-learn's `His
 
 **Goal:** run the whole "kitchen" with one command: four practice exams, pick a winner, make the final forecast, do the business analysis, and save everything.
 
-**Do it** (about 2 minutes):
+**Do it** (about 2 minutes). The first part of the command fixes the date to the reference date, so your numbers match this page:
 
 ```bash
-python -m forecastiq.pipeline
+FORECASTIQ_END=2026-10-31 python -m forecastiq.pipeline
 ```
+
+(Without `FORECASTIQ_END=...`, the pipeline uses **yesterday** as the last day of data, exactly like the nightly job in Step 17. The numbers then differ a little from the ones below, and the "today" dates move.)
 
 **You should see** progress lines, then a leaderboard:
 
@@ -517,7 +522,7 @@ Leaderboard (folds 1-3, out of sample):
 ensemble 0.2775 11.4825 22.9912 0.3448 -0.0361 0.7585
 ```
 
-(Times will differ on your Mac. The numbers should be the same, thanks to the seed.)
+(Times will differ on your Mac. The numbers should be the same, thanks to the seed and the fixed date.)
 
 **What just happened:**
 
@@ -540,7 +545,9 @@ Then it:
 > **Why:** two of the three models can't see promotions or Diwali. Mixing them in drags the good forecasts toward worse ones.
 > **What we did:** instead of forcing an ensemble, the pipeline now automatically promotes whichever model is best (a **champion/challenger** setup). This is a great interview story: you tested an assumption and reported the honest result.
 
-**Try this:** open `forecastiq/config.py`, change `HORIZON = 28` to `HORIZON = 14`, and run the pipeline again. Is the error lower when forecasting only two weeks? (We got 25.1% instead of 25.9% for gradient boosting: only a little better. With a 14-day horizon the newest sales clue is 14 days old instead of 28, which helps a bit; most of the remaining error is day-to-day randomness that no horizon fixes.) **Afterwards change it back to 28 and run the pipeline once more**, so the website and tests match again.
+**Afterwards, run it once more without the date** (`python -m forecastiq.pipeline`), so the results in `artifacts/` are up to yesterday again, like the live site.
+
+**Try this:** open `forecastiq/config.py`, change `HORIZON = 28` to `HORIZON = 14`, and run the pipeline again with `FORECASTIQ_END=2026-10-31` in front. Is the error lower when forecasting only two weeks? (We got 25.1% instead of 25.9% for gradient boosting: only a little better. With a 14-day horizon the newest sales clue is 14 days old instead of 28, which helps a bit; most of the remaining error is day-to-day randomness that no horizon fixes.) **Afterwards change it back to 28 and run `python -m forecastiq.pipeline` once more**, so the website and tests match again.
 
 
 # Step 9. Make the ranges honest
@@ -609,7 +616,8 @@ C    15  16   6
 3) Anomaly detector score
    precision 64%   recall 72%   (395 of 548 found)
 
-4) One line of the inventory plan (from artifacts/inventory.json)
+4) One line of the inventory plan (from the latest results in artifacts/inventory.json)
+   product APP-02 in store S01
    on_hand         360.0
    daily_forecast  25.56
    lead_time       10
@@ -620,6 +628,8 @@ C    15  16   6
    order_qty       299.0
 ```
 
+Parts 1-3 will match exactly. **Part 4 will show a different product and numbers**, because it reads the inventory plan from your latest pipeline run, and stock changes every day. The script picks the product that most needs attention (Critical first, then Reorder, then Overstock). The example above is from the reference date.
+
 **What just happened, part by part** (all the code is in `forecastiq/analytics.py`):
 
 **1) ABC-XYZ.** Sorts products by **importance** (A = the products making the top 80% of revenue, then B, then C) and by **predictability** (X = steady, Y = medium, Z = erratic). The 35 "AZ" pairs are important **and** hard to predict: they need the most attention and safety stock.
@@ -628,7 +638,7 @@ C    15  16   6
 
 **3) Anomaly detector.** Finds days with sales the normal pattern can't explain. **Precision 64%** = when it raises an alarm, it's a real planted problem 64% of the time. **Recall 72%** = it found 395 of the 548 planted problems.
 
-**4) Inventory plan** for Apparel product 2 in Bengaluru:
+**4) Inventory plan**, using the reference-date example (Apparel product 2 in Bengaluru):
 
 | Item | Value | Meaning |
 |---|---|---|
@@ -670,8 +680,11 @@ Now open your browser and visit these addresses one by one:
 **1. The health check:** `http://localhost:7860/api/health`
 
 ```json
-{"status":"ok","version":"1.0.0","generated_at":"2026-11-16 21:48 UTC"}
+{"status":"ok","version":"2.0.0","generated_at":"2026-11-22 17:01 UTC","data_end":"2026-11-21",
+ "forecast_window":["2026-11-22","2026-12-19"],"source":"saved copy"}
 ```
+
+Your dates will be different. `data_end` is the last day of sales the forecast knows about, and `forecast_window` is the 28 days it predicts. `source` says where the results came from: `saved copy` (the files in your folder) or, on the live site, `daily update` (the nightly job, Step 17).
 
 **2. The Apparel forecast:** `http://localhost:7860/api/forecast?node=category:Apparel`
 
@@ -739,9 +752,10 @@ Open `app.py` and find the `forecast()` and `scenario()` functions. They're shor
 
 **Do it:** with the server still running from Step 11, open **`http://localhost:7860`** in Chrome.
 
-Click through all eight pages in the left menu. Things to try:
+Click through all nine pages in the left menu. Things to try:
 
 - **Forecast explorer:** set Level to *Category*, Selection to *Apparel*. Tick **Overlay backtest**: the orange line is what the model predicted before it saw the actual sales.
+- **Trends & history:** choose *Last 12 months*, then switch *Group by* to *Week*. The dashed grey line is the same weeks last year: you'll see Diwali move from October 2025 to November 2026. Try *Choose months* to look at any past period, and *Download CSV*.
 - **Inventory planning:** click a column header (e.g. *Order value*) to sort. Filter Status to *Critical*.
 - **Pricing & promotions:** drag the price slider and watch the numbers change.
 - **Forecast your data:** click *Try the sample series*.
@@ -806,7 +820,7 @@ Remember the 28-day rule from Step 4? Let's break it and see what happens.
 
 ```
 FAILED tests/test_pipeline_parts.py::test_features_do_not_leak_the_forecast_window
-1 failed, 5 deselected in 1.57s
+1 failed, 40 deselected in 1.57s
 ```
 
 **What just happened:** the test pretends the last 27 days of sales were all 9,999 and checks whether the clues for the forecast change. With `lag_1`, the clue for forecast day 1 is "yesterday", which is inside those 27 days, so it changed. The test caught the leak instantly.
@@ -819,10 +833,10 @@ Without this test, your results would quietly look **better** than reality, and 
    pytest -q
    ```
 
-**You should see** `32 passed` again.
+**You should see** `41 passed` again.
 
 > **Problem we faced: tests need a safe place to run automatically.**
-> We set up **GitHub Actions** (in a file called `ci.yml`) to run all 32 tests every time code is uploaded to GitHub, showing a green tick or red cross. GitHub only looks for that file in a hidden folder called `.github/workflows/`, and that folder couldn't be created on your Mac when we copied the project, so `ci.yml` sits in the main folder for now. You'll put it in the right place in Step 14.
+> We set up **GitHub Actions** (in a file called `ci.yml`) to run all the tests every time code is uploaded to GitHub, showing a green tick or red cross. GitHub only looks for that file in a hidden folder called `.github/workflows/`, and that folder couldn't be created on your Mac when we copied the project, so `ci.yml` sits in the main folder for now. You'll put it in the right place in Step 14.
 
 **Try this:** make a test stricter than the model can manage. Open `tests/test_api.py` and find this line in `test_champion_beats_the_naive_benchmark`:
 
@@ -870,7 +884,7 @@ Hidden files and folders (names starting with a dot, like `.venv` and `.gitignor
 2. In the name box type exactly: `.github/workflows/ci.yml` (typing the `/` creates the folders).
 3. On your Mac, open `ci.yml` from the project folder in TextEdit, copy everything, and paste it into the big box on GitHub.
 4. Click **Commit changes**.
-5. Click the **Actions** tab. Within a few minutes you'll see a run with a **green tick** ✓: GitHub installed Python and ran your 32 tests on its own computer.
+5. Click the **Actions** tab. Within a few minutes you'll see a run with a **green tick** ✓: GitHub installed Python and ran your 41 tests on its own computer.
 
 > **Problem we faced:** the `.github` folder couldn't be created on your Mac, which is exactly why `ci.yml` needs this manual step. Creating it directly on GitHub sidesteps the problem.
 
@@ -955,13 +969,78 @@ autoDeploy: true                                    # redeploy whenever GitHub c
 **Try this:** on GitHub, edit `static/styles.css` and change `--series-1` to purple like in Step 12. Commit. Wait for Render to redeploy and open your live site (`Cmd + Shift + R`). Your change is now on the internet. Change it back the same way.
 
 
+# Step 17. Switch on the daily updates
+
+**Goal:** make the live site move forward by itself every day: one more day of sales, a fresh forecast for the next 28 days, and a longer history on the Trends page.
+
+## How it works
+
+1. Every night at **02:00 India time**, a GitHub Action (a small computer GitHub lends you for free) runs the file `.github/workflows/update-forecasts.yml`.
+2. It runs the pipeline. Without a fixed date, the pipeline uses **yesterday** as the last day of data, so the simulated shop has "sold" one more day.
+3. It runs all 41 tests. **If any test fails, nothing is published**, and the site keeps yesterday's results.
+4. It packs all results into one file (`artifacts.json.gz`, about 1 MB) and puts it on a separate branch of your repository called **`data`**.
+5. The website on Render downloads that file when it starts and checks for a newer one every 30 minutes. It finds your `data` branch by itself, using a setting Render provides (`RENDER_GIT_REPO_SLUG`). You don't have to configure anything.
+
+**Why the past never changes:** the simulator creates the whole "world" up to 2035 in one go, the same way every time, and each run only *looks* at it up to yesterday. So 1 November 2026 has the same sales tomorrow as it had today, exactly like real sales that have already happened. A test (`test_the_past_never_changes`) checks this.
+
+## 17.1 Put the workflow file in place
+
+Like `ci.yml` in Step 4, the new file couldn't be created inside the hidden `.github` folder on your Mac, so it's in the main project folder. In Terminal:
+
+```bash
+mv update-forecasts.yml .github/workflows/update-forecasts.yml
+ls .github/workflows
+```
+
+**You should see:** `ci.yml  update-forecasts.yml`
+
+## 17.2 Upload the changes to GitHub
+
+```bash
+git add .
+git commit -m "Daily automatic updates and Trends page"
+git push
+```
+
+Render notices the push and redeploys the site in a few minutes.
+
+## 17.3 Run the update once by hand
+
+You don't have to wait until 2 a.m.:
+
+1. On GitHub, open your repository → **Actions** tab.
+2. On the left, click **Daily forecast update**.
+3. Click **Run workflow** (right side) → **Run workflow**.
+4. Wait 3-5 minutes. Click the run to watch each step: Install, Retrain and forecast, Test before publishing, Bundle, Publish. All should get a green tick.
+
+**You should see:** a new branch called **`data`** in your repository (branch dropdown, top-left of the Code tab) containing `artifacts.json.gz` and `LATEST.txt`. Open `LATEST.txt`: it says something like `Data up to 2026-11-21 | forecast 2026-11-22 to 2026-12-19`.
+
+## 17.4 Check the live site picked it up
+
+Open `https://YOUR-SITE.onrender.com/api/health`. **You should see** `"source":"daily update"` and `data_end` = yesterday.
+
+If it still says `"saved copy"`, the server hasn't checked yet. It checks every 30 minutes, and every time it wakes from sleep. Restarting the service (Render → **Manual Deploy → Restart service**) makes it check at once.
+
+> **Problem we faced: making "real time" honest.** The data is simulated, so there's no real shop sending sales. The solution is a simulated shop that sells one day at a time: each night adds exactly one new day, and the past never changes. Everything else (retraining, testing, publishing, the website updating itself) works exactly as it would with real data. To use a real sales feed, you'd replace `forecastiq/data.py` with code that loads real sales up to yesterday.
+
+> **Problem we faced: keeping training time flat.** History grows every day, so training would get slower and slower. The model now learns from a rolling **three-year window**, so a run in 2030 takes about as long as one today (we tested a 2030 run: about 2.5 minutes, 24.5% error, 80.0% interval coverage).
+
+> **Problem we faced: keeping the past results reproducible.** Moving the data forward could easily have changed every number in this workbook and on your resume. The simulator was rebuilt so the original three years are generated exactly as before. Running with `FORECASTIQ_END=2026-10-31` reproduces every reference number exactly; we checked all the result files match.
+
+> **Problem you might meet: GitHub pauses schedules.** In public repositories, GitHub switches off scheduled jobs after **60 days without activity**. The job re-enables itself every time it runs, which should prevent this. If it ever stops, go to **Actions → Daily forecast update** and click **Enable workflow**.
+
+> **Problem you might meet: the job fails one night.** Then nothing is published and the site simply keeps the previous day's results. The **Actions** tab shows a red cross and the failing step; GitHub also emails you.
+
+**Try this:** on your live site, open **Trends & history** today, and again in a few days. The last month grows by one day each day, and the **Forecast explorer** always starts from today.
+
+
 # You did it
 
 ## Checklist
 
 Tick these off:
 
-- [ ] Python and the libraries work on my Mac, and `pytest` says 32 passed
+- [ ] Python and the libraries work on my Mac, and `pytest` says 41 passed
 - [ ] I made the data and charted one product in Numbers
 - [ ] I found the weekend, promotion and Diwali patterns with `groupby`
 - [ ] I checked the 28-day rule by hand
@@ -974,10 +1053,11 @@ Tick these off:
 - [ ] I broke the leakage rule, saw the test fail, and fixed it
 - [ ] My code is on GitHub with a green tick in Actions
 - [ ] My dashboard is live on Render, and the link is in my README
+- [ ] The daily update ran, and `/api/health` on my live site says `"source":"daily update"` with yesterday's date
 
 ## What you can now say from experience
 
-> "I built an end-to-end demand forecasting platform. I simulated three years of retail sales with known ground truth, engineered leakage-safe features, and compared a seasonal-naive benchmark, a Holt-Winters model I implemented myself, and a global gradient-boosting model in a rolling backtest. Gradient boosting cut error by 34%. I calibrated its prediction intervals with conformal prediction, and turned the forecasts into an inventory plan, price-elasticity estimates and anomaly alerts. It's served by a Flask API to a JavaScript dashboard, tested with 32 automated tests in CI, and deployed on Render."
+> "I built an end-to-end demand forecasting platform. I simulated three years of retail sales with known ground truth, engineered leakage-safe features, and compared a seasonal-naive benchmark, a Holt-Winters model I implemented myself, and a global gradient-boosting model in a rolling backtest. Gradient boosting cut error by 34%. I calibrated its prediction intervals with conformal prediction, and turned the forecasts into an inventory plan, price-elasticity estimates and anomaly alerts. It's served by a Flask API to a JavaScript dashboard, tested with 41 automated tests in CI, deployed on Render, and it retrains itself every night so it always forecasts the next four weeks."
 
 Every sentence there is something you've now **done**, not just read.
 
@@ -988,6 +1068,6 @@ When you're comfortable, try one of these on your own:
 1. **Use real data.** Download the M5 or Favorita dataset from Kaggle and rewrite `forecastiq/data.py` to load it into the same columns.
 2. **Add a feature.** Add `lag_21` or a "days until next promotion" clue in `features.py`, rerun the pipeline, and see if the error drops.
 3. **Add a page.** Add a ninth dashboard page that shows the ABC-XYZ list as a table.
-4. **Schedule retraining.** Make a GitHub Action that runs the pipeline every week.
+4. **Track forecast accuracy over time.** Save each night's forecast and, a month later, compare it with what really sold.
 
 For the deeper "why" behind any step, open **PROJECT_GUIDE.pdf** in your folder. It explains every concept in more detail, and has a glossary at the end.

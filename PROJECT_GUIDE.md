@@ -18,7 +18,7 @@ You don't have to read it in one go. A good order:
 
 Throughout the guide, boxes titled **"Problem we faced"** describe things that went wrong while building the project and how they were fixed. Interviewers love these stories, so read them carefully. Appendix C collects all of them in one table.
 
-A note on the numbers: every number in this guide was taken from the project's own output files (the `artifacts/` folder) or measured while writing the guide. If you retrain the models, some numbers will change slightly.
+A note on the numbers: every number in this guide comes from the **reference run** (data up to 31 October 2026), taken from the project's own output files or measured while writing the guide. You can reproduce them exactly with `FORECASTIQ_END=2026-10-31 python -m forecastiq.pipeline`. The live site retrains every night with one more day of data (Part 16, "Daily updates"), so the numbers you see there move slightly from day to day.
 
 
 # Part 1. The project in one page
@@ -41,7 +41,7 @@ The project does five things:
 | 4 | "If I cut the price, what happens?" | **Pricing analytics.** Measures how sensitive each category is to price and promotions; a what-if simulator. |
 | 5 | "Did anything strange happen?" | **Anomaly detection.** Flags days with suspicious sales (stock-outs, sudden spikes). |
 
-All of this is shown on an **8-page interactive website** (a "dashboard") that anyone can open with a link.
+All of this is shown on a **9-page interactive website** (a "dashboard") that anyone can open with a link. It **updates itself every night**: one more day of sales, a fresh 28-day forecast from today, and a growing history you can explore month by month.
 
 ## The headline results
 
@@ -50,7 +50,7 @@ All of this is shown on an **8-page interactive website** (a "dashboard") that a
 - The 80% prediction ranges actually contained the real value **78.7%** of the time (very close to the 80% target).
 - The price analysis recovered the true price sensitivity of every category to within **0.05**.
 - The anomaly detector found **72%** of the problems we deliberately hid in the data.
-- **32 automatic tests** check that everything keeps working.
+- **41 automatic tests** check that everything keeps working.
 
 ## What it is built with
 
@@ -144,7 +144,7 @@ The project has **two halves**, and understanding this split is the single most 
 
 A **database** (like MySQL, PostgreSQL or MongoDB) is software for storing data that changes often and is written by many users at once: bank balances, orders, user accounts.
 
-Our website **only reads** data and never writes it. The data changes only when the pipeline is re-run. For read-only data of 1.9 MB, plain JSON files loaded into memory are:
+Our website **only reads** data and never writes it. The data changes only when the pipeline re-runs (every night, automatically). For read-only data of 1.9 MB, plain JSON files loaded into memory are:
 
 - **faster** (memory is faster than any database query),
 - **simpler** (nothing extra to install, configure or secure),
@@ -748,7 +748,9 @@ It takes about **110 seconds** on a normal computer (most of it is training grad
 | `pricing.json` | 27 KB | elasticities and promo lifts, plus the base data the simulator needs | Pricing |
 | `anomalies.json` | 66 KB | scorecard, recent flagged days, monthly counts | Anomaly monitor |
 
-The total is about 1.9 MB. These files are **committed to GitHub** together with the code, so the website works immediately after deployment without retraining.
+There is also an eighth file, `history.json` (about 1.9 MB and growing a little each day), with the full daily history of every node for the Trends page.
+
+These files are **committed to GitHub** together with the code, so the website works immediately after deployment without retraining. Every night, a fresh copy is also published automatically (Part 16, "Daily updates").
 
 **Why is forecast.json the biggest?** It has 195 "nodes" (1 + 3 + 5 + 6 + 180), each with about 400 numbers. Pre-computing every level means the website never has to add anything up live.
 
@@ -785,10 +787,11 @@ Measured on this project: startup about 0.95 seconds, about **0.4 milliseconds**
 | Method | URL | What it returns |
 |---|---|---|
 | GET | `/` | the dashboard web page itself |
-| GET | `/api/health` | `{"status": "ok", ...}`: lets Render check the app is alive |
+| GET | `/api/health` | `{"status": "ok", ...}` plus the date of the latest data and where it came from; lets Render check the app is alive |
 | GET | `/api/meta` | basic information + the list of all forecast nodes for the dropdowns |
 | GET | `/api/overview` | KPIs and tables for the Overview page |
 | GET | `/api/forecast?node=...` | one node's history, forecast and ranges |
+| GET | `/api/history?node=...` | one node's full daily history (units and revenue), for the Trends page |
 | GET | `/api/performance` | everything for the Model performance page |
 | GET | `/api/inventory` | the replenishment plan |
 | GET | `/api/pricing` | elasticities and promo lifts |
@@ -879,7 +882,7 @@ gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60 app:app
 
 **Indian number format.** Numbers use the Indian system (2,32,832), and money is shown as ₹13.87 Cr or ₹66.9 L.
 
-## Tour of the eight pages
+## Tour of the nine pages
 
 ### Page 1: Overview
 
@@ -897,6 +900,12 @@ gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60 app:app
 ![Forecast explorer](docs/guide/page_forecast.png)
 
 Choose a **level** (all stores, region, category, store, or one product in one store) and a **selection**. The chart shows history, forecast and range. Tick **"Overlay backtest"** to see, in orange, what the model predicted during the test months **before** it saw the actual sales: the best visual proof that the model works. Also: KPIs, a comparison of all three models' forecasts, a daily table and a **Download forecast CSV** button.
+
+### New page: Trends & history
+
+![Trends and history](docs/guide/page_trends.png)
+
+Look back at **any period**: last 3, 6 or 12 months, this year, all history, or months you choose. Pick any level (whole company down to one product in one store), group by day, week or month, and switch between revenue and units. The grey bars (or dashed line) show the **same period last year**. Tiles show the total, the daily average, and the change against the previous period and against last year; the table lists every period with its year-on-year change, and you can download it as CSV. Because the history grows by one day every night, this page always includes yesterday.
 
 ### Page 3: Model performance
 
@@ -978,9 +987,9 @@ A **test** is a small piece of code that checks other code does what it should. 
 pytest -q
 ```
 
-and 32 checks run in about 10 seconds. `32 passed` means everything still works. **pytest** is the standard Python testing tool.
+and 41 checks run in about 20 seconds. `41 passed` means everything still works. **pytest** is the standard Python testing tool.
 
-## Our 32 tests
+## Our 41 tests
 
 **Model tests** (`tests/test_models.py`):
 
@@ -1007,6 +1016,17 @@ and 32 checks run in about 10 seconds. `32 passed` means everything still works.
 - the champion beats the naive benchmark by over 20%, MASE under 1, coverage 70-90%;
 - the simulator rejects bad input (400) and unknown categories (404);
 - CSV upload works for daily, weekly and monthly data, and rejects empty files, too-short files, negative values and garbage.
+
+**Daily-update tests** (`tests/test_daily_updates.py`):
+
+- **the past never changes**: running the simulator with a later date only adds days; every earlier day is identical;
+- planned prices and promotions are exactly what later shows up as history;
+- the history continues smoothly into new years, and festivals still work in later years;
+- the end date defaults to yesterday in India time;
+- the festival calendar covers every simulated year;
+- the results bundle survives packing and unpacking;
+- the website switches to newer results, and keeps its current results if a download fails;
+- the history API adds up (categories sum to the total).
 
 Tests like "the champion must beat the benchmark" are **guard-rails**: if a future change makes the model worse, the test fails before anyone sees a bad website.
 
@@ -1103,6 +1123,26 @@ The chain is:
 
 **If the Blueprint option fails:** **New + → Web Service**, choose the repository, build command `pip install -r requirements.txt`, start command `gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60 app:app`, instance type **Free**.
 
+## Daily updates: keeping the forecast current
+
+The first version showed a forecast for 1-28 November 2026, frozen forever. Now the site moves forward by itself:
+
+| When | What happens |
+|---|---|
+| Every night, 02:00 India time | A **GitHub Action** (`.github/workflows/update-forecasts.yml`) starts on GitHub's free computers |
+| | It runs the pipeline. With no fixed date, the last day of data is **yesterday**, so the simulated shop has sold one more day |
+| | It runs all 41 tests. If any fails, nothing is published and the site keeps yesterday's results |
+| | It packs the results into one file and puts it on a branch called **`data`** |
+| Website start-up, then every 30 minutes | The Flask app downloads that file (`forecastiq/store.py`) and swaps it in all at once. If the download fails, it keeps what it has |
+
+**Nothing to configure on Render:** Render tells the app its own repository name through an automatic setting called `RENDER_GIT_REPO_SLUG`, and the app builds the address of the `data` branch from it.
+
+**How "real time" works with simulated data:** the simulator builds the whole world up to 31 December 2035 in one go, identically every time, and each run only *looks* at it up to yesterday. So past days never change, like real sales that have already happened. The original three years are generated exactly as in the first version, so the reference numbers in this guide still reproduce exactly.
+
+**Training time stays flat:** the model learns from the last three years only. A test run with data up to 2030 took about 2.5 minutes, with 24.5% error and 80.0% interval coverage.
+
+**To switch it on:** move `update-forecasts.yml` into `.github/workflows/` (like `ci.yml`), push, then on GitHub go to **Actions → Daily forecast update → Run workflow** once. After a few minutes there is a `data` branch, and `/api/health` on your site says `"source":"daily update"`.
+
 ## Troubleshooting
 
 | What you see | Likely cause | Fix |
@@ -1112,6 +1152,8 @@ The chain is:
 | Page loads but says "Could not load this page" | an API endpoint failed | open `/api/health` and the Render logs |
 | "Service Unavailable" / long wait | the app is waking up | wait about 60 seconds and refresh |
 | GitHub Actions shows a red cross | a test failed or the CI file is in the wrong place | open the Actions tab and read the failing step |
+| `/api/health` says `"saved copy"` | the daily job hasn't run yet, or the server hasn't checked | run **Daily forecast update** by hand; restart the Render service |
+| The daily job stopped running | GitHub paused it after 60 days without activity | Actions → Daily forecast update → **Enable workflow** |
 | `git push`: "Authentication failed" | used your password | use a personal access token |
 
 
@@ -1136,10 +1178,10 @@ DataScience_project/
 ├── artifacts/                the 7 JSON result files (1.9 MB)
 ├── templates/index.html      the page frame                                    45
 ├── static/
-│   ├── app.js                the 8 pages and their behaviour                  510
+│   ├── app.js                the 9 pages and their behaviour                  650
 │   ├── charts.js             hand-made line and bar charts                    168
 │   └── styles.css            colours, layout, dark theme, phone layout        122
-├── tests/                    32 automatic tests                              217
+├── tests/                    41 automatic tests                              330
 ├── docs/                     screenshots used by the README and this guide
 ├── README.md                 the project's front page on GitHub
 ├── RESUME_NOTES.md           resume bullets and interview questions
@@ -1213,7 +1255,7 @@ Every project has limits. Knowing yours, and saying them before someone else doe
 6. **The anomaly threshold was tuned on the same data it's scored on** (Part 10.6).
 7. **The model can't react to last week** (newest sales clue is 28 days old, Part 6).
 8. **The free hosting sleeps** after 15 minutes.
-9. **No automatic retraining.** Someone has to run the pipeline to refresh the forecasts.
+9. **Daily, not instant.** The forecasts refresh once a night, and the "new" sales each day are simulated, not a real feed. There is also no tracking yet of how each night's forecast compared with what later sold.
 
 ## Natural next steps
 
@@ -1222,7 +1264,7 @@ Every project has limits. Knowing yours, and saying them before someone else doe
 - Special methods for slow, intermittent sellers (Croston, TSB).
 - Short-horizon models for days 1-7 that use last week's sales.
 - Correct training data for stock-out days.
-- A scheduled GitHub Action that retrains weekly and commits fresh artifacts.
+- Save each night's forecast and track its accuracy over time (forecast vs actual).
 - **Drift monitoring:** alert when the model's error starts rising.
 - A PostgreSQL database if real daily data and user logins are added.
 
@@ -1241,7 +1283,7 @@ Every project has limits. Knowing yours, and saying them before someone else doe
 4. **Evaluation:** rolling-origin backtest, WAPE and MASE, results across the hierarchy; the ensemble lost and I explain why.
 5. **Uncertainty:** quantile models + conformalised quantile regression.
 6. **Decisions:** safety stock from forecast error, ABC-XYZ, PPML elasticities within 0.05 of truth, anomaly detection with precision/recall.
-7. **Engineering:** offline pipeline → JSON artifacts → Flask API → vanilla JS dashboard; 32 tests, CI, free deployment.
+7. **Engineering:** offline pipeline → JSON artifacts → Flask API → vanilla JS dashboard; nightly automatic retraining with GitHub Actions; 41 tests, CI, free deployment.
 
 ## Questions you should be ready for
 
@@ -1282,7 +1324,7 @@ The app is read-only and the data changes only when the pipeline runs, so JSON a
 Pick one honest story: the ensemble losing and changing the design to champion/challenger, or the anomaly detector going from 21% precision to 64% by switching to a count-aware model.
 
 **"What would you do next?"**
-Run on M5 data, hierarchical reconciliation, intermittent-demand methods, scheduled retraining with drift monitoring.
+Run on M5 data, hierarchical reconciliation, intermittent-demand methods, and accuracy and drift monitoring on top of the nightly retraining.
 
 ## Words of caution
 
@@ -1475,7 +1517,7 @@ Run on M5 data, hierarchical reconciliation, intermittent-demand methods, schedu
 | Pipeline run time | about 110 seconds |
 | Artifacts size | 1.9 MB (7 files) |
 | Web app memory / startup | about 145 MB / about 1 second |
-| Automatic tests | 32 |
+| Automatic tests | 41 |
 | Lines of code | about 2,400 |
 
 
@@ -1500,5 +1542,9 @@ Run on M5 data, hierarchical reconciliation, intermittent-demand methods, schedu
 | 15 | Deployment | gunicorn not available on the build computer to test | Tested with Flask's server and an automated browser; standard start command |
 | 16 | Deployment | Free hosting options changed in 2026 (Hugging Face Docker now paid) | Chose Render; documented sleep / cold-start behaviour |
 | 17 | Your Mac | Package versions need Python 3.11+; Macs often have 3.9 | Documented; install a newer Python from python.org to run locally |
+| 18 | Real time | The forecast was frozen at 1-28 Nov 2026 and would go out of date | Nightly GitHub Action: adds a day, retrains, tests, publishes to a `data` branch; the website downloads it automatically |
+| 19 | Real time | Moving the data forward could change all past numbers | Rebuilt the simulator so the original three years are generated exactly as before; new days are added after them; checked every result file matches |
+| 20 | Real time | Training would get slower as history grows | Rolling three-year training window; a 2030 test run takes about as long as today's |
+| 21 | Real time | GitHub pauses schedules after 60 days without activity | The job re-enables itself every run; documented the one-click fix |
 
 *End of guide.*

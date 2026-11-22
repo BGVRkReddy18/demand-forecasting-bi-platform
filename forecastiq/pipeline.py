@@ -40,7 +40,8 @@ def _wide(df: pd.DataFrame, col: str = "units") -> pd.DataFrame:
 
 def predict_window(feats: pd.DataFrame, cutoff: pd.Timestamp, max_iter: int = 300):
     """Train on everything up to `cutoff`, predict the next HORIZON days."""
-    first = feats.date.min() + pd.Timedelta(days=MIN_TRAIN_DAY)
+    # learn from the last TRAIN_DAYS only, so training time stays constant as history grows
+    first = max(feats.date.min() + pd.Timedelta(days=MIN_TRAIN_DAY), cutoff - pd.Timedelta(days=C.TRAIN_DAYS))
     train = feats[(feats.date <= cutoff) & (feats.date >= first)]
     test = feats[(feats.date > cutoff) & (feats.date <= cutoff + pd.Timedelta(days=C.HORIZON))]
     test = test.sort_values(["series_id", "date"])
@@ -250,13 +251,32 @@ def _dump(name: str, obj) -> None:
 
 
 # --------------------------------------------------------------------- run
-def run() -> dict:
-    data = generate()
+def history_payload(sales: pd.DataFrame, stores: pd.DataFrame) -> dict:
+    """Full daily history (units and revenue) for every node, for the Trends page."""
+    region = sales.store_id.map(stores.set_index("store_id").region)
+    keys = dict(total=pd.Series("All stores", index=sales.index), region=region, category=sales.category,
+                store=sales.store_id, series=sales.series_id)
+    dates = pd.date_range(sales.date.min(), sales.date.max(), freq="D")
+    nodes = {}
+    for level, key in keys.items():
+        g = sales.groupby([key, sales.date])
+        u = g.units.sum().unstack(0).reindex(dates).fillna(0)
+        r = g.revenue.sum().unstack(0).reindex(dates).fillna(0)
+        for k in u.columns:
+            nodes[f"{level}:{k}"] = dict(u=[int(x) for x in u[k]], r=[int(round(x)) for x in r[k]])
+    return dict(start=str(dates[0].date()), end=str(dates[-1].date()), nodes=nodes)
+
+
+def run(end: str | None = None) -> dict:
+    data = generate(end=end)
     sales, future, products, stores = data["sales"], data["future"], data["products"], data["stores"]
     end = sales.date.max()
     log(f"data: {len(sales):,} rows, {sales.series_id.nunique()} series, {sales.date.min().date()}..{end.date()}")
 
-    feats = build_features(pd.concat([sales, future], ignore_index=True))
+    # models only need recent years (training window + one year of lags + the backtest folds)
+    keep_from = end - pd.Timedelta(days=C.TRAIN_DAYS + C.HORIZON * C.N_FOLDS + 450)
+    panel = pd.concat([sales[sales.date >= keep_from], future], ignore_index=True)
+    feats = build_features(panel)
     log(f"features: {len(FEATURES)} columns")
 
     bt, scores, weights, (gbm_last, test_last), champion = backtest(feats, end)
@@ -270,7 +290,7 @@ def run() -> dict:
     perf = performance_report(bt, sales, stores, weights, importance, ets, champion)
     seg = A.abc_xyz(sales)
     inv = A.inventory_policy(fc, bt, seg.set_index("series_id"), products, data["on_hand"])
-    pricing = A.price_response(sales, data["truth"])
+    pricing = A.price_response(sales[sales.date >= end - pd.Timedelta(days=C.TRAIN_DAYS)], data["truth"])
     det = A.detect_anomalies(sales)
     score = A.anomaly_scorecard(det, data["truth"]["anomalies"])
     log(f"analytics done; anomaly precision={score['precision']:.2f} recall={score['recall']:.2f}")
@@ -308,7 +328,8 @@ def run() -> dict:
                                                      unit_cost=g.unit_cost.iloc[0])), include_groups=False).reset_index())
 
     meta = dict(
-        version="1.0.0", generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        version="2.0.0", generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        data_end=str(end.date()), refresh="daily",
         history=[str(sales.date.min().date()), str(end.date())], horizon=C.HORIZON, coverage=C.COVERAGE,
         forecast_window=[str(fc.date.min().date()), str(fc.date.max().date())],
         n_rows=int(len(sales)), n_series=int(sales.series_id.nunique()), n_features=len(FEATURES),
@@ -331,6 +352,7 @@ def run() -> dict:
                             segments=seg_out[["series_id", "abc", "xyz", "cv", "revenue_12m"]].round(3).to_dict("records")))
     _dump("pricing", dict(response=pricing, scenario_base=scenario_base.round(3).to_dict("records")))
     _dump("anomalies", anomalies)
+    _dump("history", history_payload(sales, stores))
     log(f"artifacts written to {C.ARTIFACT_DIR}")
     return dict(perf=perf, kpis=k, pricing=pricing, anomalies=score, inventory=inv, bt=bt, fc=fc)
 

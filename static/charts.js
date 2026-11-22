@@ -33,7 +33,7 @@
 
   function mount(node, cfg, draw) {
     node.classList.add("chart");
-    const render = () => { node.innerHTML = ""; const w = node.clientWidth; node._w = w; if (w > 0) draw(node, cfg, w); };
+    const render = () => { node.innerHTML = ""; const w = node.clientWidth; node._w = w; if (w > 120) draw(node, cfg, w); };
     render();
     if (node._ro) node._ro.disconnect();
     node._ro = new ResizeObserver(() => { if (node.clientWidth !== node._w) render(); });

@@ -1,41 +1,93 @@
 """ForecastIQ web application: REST API + single-page dashboard.
 
-The app only reads pre-computed JSON artifacts (see forecastiq/pipeline.py),
-so it starts in about a second and fits comfortably in a free 512 MB instance.
+The app only reads pre-computed results ("artifacts") produced by the training
+pipeline, so it starts in about a second and fits a free 512 MB instance.
+
+Keeping it current: a GitHub Action retrains every night and publishes a fresh
+bundle of results to the repository's `data` branch. This app downloads that
+bundle when it starts and checks for a newer one every REFRESH_MINUTES. If the
+download fails, it keeps serving the last results it has (or the copy saved in
+the repository), so the site never goes down because of an update.
 """
 from __future__ import annotations
 
-import json
+import logging
 import os
+import threading
+import time
 
 import pandas as pd
 from flask import Flask, Response, jsonify, render_template, request
 
 from forecastiq import __version__
 from forecastiq import analytics as A
-from forecastiq.config import ARTIFACT_DIR
 from forecastiq.quick import UploadError, forecast_series, parse_csv
+from forecastiq.store import ArtifactError, load_local, load_remote, remote_url
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
 app.json.sort_keys = False
+log = logging.getLogger("forecastiq")
 
-NAMES = ["meta", "overview", "performance", "forecast", "inventory", "pricing", "anomalies"]
+REFRESH_MINUTES = int(os.environ.get("REFRESH_MINUTES", "30"))
 STORE: dict = {}
+_lock = threading.Lock()
+
+
+def _activate(data: dict, source: str) -> None:
+    """Swap in a complete new set of results in one step (requests never see half an update)."""
+    global STORE
+    new = dict(data)
+    new["scenario_base"] = pd.DataFrame(data["pricing"]["scenario_base"])
+    new["response"] = {r["category"]: r for r in data["pricing"]["response"]}
+    new["nodes"] = [dict(id=k, level=v["level"], label=v["label"]) for k, v in data["forecast"].items()]
+    new["source"] = source
+    new["checked_at"] = time.time()
+    with _lock:
+        STORE = new
 
 
 def load_artifacts() -> None:
-    missing = [n for n in NAMES if not (ARTIFACT_DIR / f"{n}.json").exists()]
-    if missing:
-        raise RuntimeError(f"Missing artifacts {missing}. Run:  python -m forecastiq.pipeline")
-    for n in NAMES:
-        STORE[n] = json.loads((ARTIFACT_DIR / f"{n}.json").read_text())
-    STORE["scenario_base"] = pd.DataFrame(STORE["pricing"]["scenario_base"])
-    STORE["response"] = {r["category"]: r for r in STORE["pricing"]["response"]}
-    STORE["nodes"] = [dict(id=k, level=v["level"], label=v["label"]) for k, v in STORE["forecast"].items()]
+    """Prefer the newest published results; fall back to the copy in the repository."""
+    url = remote_url()
+    if url:
+        try:
+            _activate(load_remote(url, timeout=10), "daily update")
+            return
+        except (OSError, ArtifactError) as exc:
+            log.warning("Could not download the latest results (%s); using the saved copy.", exc)
+    _activate(load_local(), "saved copy")
+
+
+def refresh_if_newer() -> bool:
+    """Download the published bundle and switch to it if it is newer. Returns True if it switched."""
+    url = remote_url()
+    if not url:
+        return False
+    try:
+        data = load_remote(url)
+    except (OSError, ArtifactError) as exc:
+        log.warning("Refresh failed (%s); keeping current results.", exc)
+        return False
+    current = STORE["meta"].get("data_end", ""), STORE["meta"].get("generated_at", "")
+    latest = data["meta"].get("data_end", ""), data["meta"].get("generated_at", "")
+    if latest > current:
+        _activate(data, "daily update")
+        log.info("Switched to results with data up to %s.", latest[0])
+        return True
+    STORE["checked_at"] = time.time()
+    return False
+
+
+def _refresher() -> None:
+    while True:
+        time.sleep(REFRESH_MINUTES * 60)
+        refresh_if_newer()
 
 
 load_artifacts()
+if remote_url() and REFRESH_MINUTES > 0:
+    threading.Thread(target=_refresher, daemon=True, name="artifact-refresh").start()
 
 
 @app.get("/")
@@ -45,12 +97,15 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return jsonify(status="ok", version=__version__, generated_at=STORE["meta"]["generated_at"])
+    m = STORE["meta"]
+    return jsonify(status="ok", version=__version__, generated_at=m["generated_at"],
+                   data_end=m.get("data_end", m["history"][1]), forecast_window=m["forecast_window"],
+                   source=STORE["source"])
 
 
 @app.get("/api/meta")
 def meta():
-    return jsonify(dict(STORE["meta"], nodes=STORE["nodes"]))
+    return jsonify(dict(STORE["meta"], nodes=STORE["nodes"], source=STORE["source"]))
 
 
 @app.get("/api/overview")
@@ -69,6 +124,17 @@ def forecast():
     if node not in STORE["forecast"]:
         return jsonify(error=f"Unknown node '{node}'."), 404
     return jsonify(STORE["forecast"][node])
+
+
+@app.get("/api/history")
+def history():
+    """Full daily history (units and revenue) for one node, for the Trends page."""
+    node = request.args.get("node", "total:All stores")
+    h = STORE["history"]
+    if node not in h["nodes"]:
+        return jsonify(error=f"Unknown node '{node}'."), 404
+    return jsonify(node=node, start=h["start"], end=h["end"], units=h["nodes"][node]["u"],
+                   revenue=h["nodes"][node]["r"])
 
 
 @app.get("/api/inventory")

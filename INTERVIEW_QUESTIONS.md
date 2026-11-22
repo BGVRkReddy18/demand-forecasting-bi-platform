@@ -33,7 +33,7 @@ Each answer is written to be **spoken in 20-40 seconds**. If the interviewer wan
 | 6 | Prediction ranges (uncertainty) | 15 | Scaling, production & MLOps |
 | 7 | Business analysis | 16 | Numbers cheat sheet |
 | 8 | The pipeline | 17 | Behavioural & tricky questions |
-| 9 | APIs | | |
+| 9 | APIs | 18 | Daily updates ("real time") |
 
 
 # 1. The project in general
@@ -522,7 +522,7 @@ Training is slow and needs more memory and libraries; serving needs to be fast a
 
 ### Q107. How would you refresh forecasts with new data? [Medium]
 
-Re-run the pipeline and commit the new artifacts; Render redeploys automatically. In production I'd schedule it, for example a weekly GitHub Action or a cron job, and add checks before publishing.
+It happens automatically every night. A scheduled GitHub Action adds the previous day of data, re-runs the backtest, retrains, runs all the tests, and only if they pass publishes the results to a `data` branch. The website downloads them by itself. See Section 18.
 
 ### Q108. Where are the settings stored? [Easy]
 
@@ -668,7 +668,7 @@ What runs in the visitor's browser: **HTML** for structure, **CSS** for appearan
 
 ### Q137. What does the dashboard have? [Easy]
 
-Eight pages: Overview, Forecast explorer, Model performance, Inventory planning, Pricing & promotions, Anomaly monitor, Forecast your data (CSV upload), and Methodology.
+Nine pages: Overview, Forecast explorer, Trends & history, Model performance, Inventory planning, Pricing & promotions, Anomaly monitor, Forecast your data (CSV upload), and Methodology.
 
 ### Q138. Did you use React or another framework? [Medium]
 
@@ -775,7 +775,7 @@ Yes, eventually. My forecast file is 1.7 MB for 180 series. At tens of thousands
 
 ### Q159. How did you test the code? [Easy]
 
-"32 automatic tests with pytest. They check the models, the data, the features, the analysis and the API, and run in about 10 seconds. GitHub Actions runs them automatically on every change."
+"41 automatic tests with pytest. They check the models, the data, the features, the analysis, the API and the daily updates, and run in about 20 seconds. GitHub Actions runs them on every change, and the nightly job runs them before publishing new results."
 
 ### Q160. Give examples of your tests. [Medium]
 
@@ -879,11 +879,11 @@ Monitoring: every week, compare last week's forecasts with actual sales and trac
 
 ### Q181. How often would you retrain? [Medium]
 
-Weekly is typical for retail daily forecasts, plus immediately after big changes like a new store or a pricing strategy change. It would be automated with a scheduled job and checks that the new model beats the old one before publishing (champion/challenger again).
+"Mine retrains every night, which is cheap here (about 2-3 minutes on GitHub's free runners). Weekly is also common in retail. Either way it should be automated, with tests that must pass before publishing, and champion/challenger so a worse model never replaces a better one."
 
 ### Q182. What's MLOps? [Medium]
 
-Practices for running ML in production reliably: versioning data and models, automated training pipelines, testing, deployment, monitoring and retraining. My project has some of it (pipeline, tests, CI, auto-deploy, champion/challenger) but not monitoring or scheduled retraining.
+Practices for running ML in production reliably: versioning data and models, automated training pipelines, testing, deployment, monitoring and retraining. My project has a good part of it: a pipeline, tests, CI, auto-deploy, champion/challenger, and scheduled nightly retraining that only publishes if the tests pass. What it doesn't have yet is monitoring: tracking each night's forecast against what later sold, and alerting on drift.
 
 ### Q183. How would you handle stock-outs in training data? [Hard]
 
@@ -924,7 +924,8 @@ Know these. Everything on your resume should be on this page.
 | Pipeline run time | about 110 seconds |
 | Artifacts | 7 JSON files, 1.9 MB |
 | Web app | about 145 MB memory, about 1 s startup |
-| Tests | 32 |
+| Tests | 41 |
+| Updates | nightly, 02:00 India time, GitHub Actions |
 | Code | about 2,400 lines |
 
 
@@ -951,7 +952,7 @@ Say these before they find them:
 - The what-if simulator is simple (constant elasticity).
 - Coverage 78.7%, slightly under the 80% target.
 - The anomaly threshold was tuned on the same data it's scored on.
-- No hyperparameter search, no monitoring, no scheduled retraining.
+- No hyperparameter search and no accuracy monitoring (it retrains nightly, but doesn't yet track how each night's forecast turned out).
 - Free hosting sleeps after 15 minutes.
 
 ### Q189. Did you use AI tools like ChatGPT or Claude? [Medium]
@@ -983,7 +984,7 @@ Know where things are:
 
 ### Q191. If you had two more weeks, what would you add? [Easy]
 
-"Run it on the real M5 dataset from Walmart, add hyperparameter tuning, a weekly scheduled retraining job with accuracy monitoring, and correct stock-out days in the training data."
+"Run it on the real M5 dataset from Walmart, add hyperparameter tuning, add accuracy monitoring on top of the nightly retraining, and correct stock-out days in the training data."
 
 ### Q192. Your model is wrong for a product and the manager is angry. What do you do? [Medium]
 
@@ -1004,6 +1005,48 @@ Know where things are:
 ### Q196. Explain this project to a 10-year-old. [Easy]
 
 "A shop needs to know how many toys to buy, so it doesn't run out or have too many. I made a computer program that looks at what the shop sold in the past, notices patterns like 'more toys sell on weekends and at Diwali', and guesses how many it will sell next month. Then it tells the shop how many to order. And it shows all of this on a website."
+
+# 18. Daily updates ("real time")
+
+### Q197. Does your app work in real time? [Easy]
+
+"It updates **daily**, not by the second. Every night a scheduled job adds the previous day's sales, retrains the model and forecasts the next 28 days, and the website picks up the new results automatically. So on any day the dashboard forecasts the four weeks starting today. Daily is the normal rhythm for retail demand forecasting, because orders are planned by the day, not by the minute."
+
+### Q198. How does the daily update work? [Medium]
+
+A **GitHub Actions** workflow runs at 02:00 India time. It runs the pipeline (with yesterday as the last day of data), runs all 41 tests, and only if they pass, packs the results into one compressed file and pushes it to a separate `data` branch. The Flask server downloads that file on start-up and every 30 minutes.
+
+### Q199. But your data is simulated. How can it be "real time"? [Hard]
+
+"The simulator generates the whole world up to 2035 in one go, identically every time, and each run only observes it up to yesterday. So each night exactly one new day appears and the past never changes, just like real sales that have already happened. Everything around it (retraining, testing, publishing, the site updating) is the same as it would be with a real feed. To go live with real data, I'd replace one module, `data.py`, with code that loads real sales up to yesterday."
+
+### Q200. Why publish to a separate branch instead of committing to main? [Hard]
+
+Committing about 4 MB of results to main every night would bloat the repository's history by over a gigabyte a year and trigger a full redeploy every day. A separate `data` branch is force-pushed with one commit, so it never grows, and the website downloads the file without redeploying.
+
+### Q201. What happens if the nightly job fails? [Medium]
+
+Nothing is published, so the website keeps serving the previous day's results. The Actions tab shows a red cross and GitHub emails me. If the website can't download a new file, it keeps its current results too. A failure never takes the site down.
+
+### Q202. How does the server switch to new results safely? [Hard]
+
+It builds a complete new set of results in memory first, then swaps it in with a single assignment under a lock. A request either sees the old set or the new one, never half of each.
+
+### Q203. Doesn't training get slower as history grows? [Medium]
+
+"No, because the model learns from a rolling three-year window. I tested a run with data up to 2030, almost seven years of history: about the same run time, 24.5% error and 80.0% interval coverage."
+
+### Q204. How do you know the past doesn't change between runs? [Hard]
+
+A test generates the data for two different end dates and checks that every overlapping day has identical sales and prices. Another checks that the prices and promotions planned for the forecast window are exactly what later appears as history. And running with the original date, 31 October 2026, reproduces every original result file exactly.
+
+### Q205. What are the limits of the scheduled job? [Medium]
+
+GitHub can delay scheduled runs at busy times, and it pauses schedules in public repositories after 60 days without activity. The job re-enables itself on every run to prevent that, and if it ever stops, it's one click to switch back on. Free Render instances also sleep, so the first visit after a quiet spell takes about a minute, and the app downloads the latest results as it wakes.
+
+### Q206. How would you show forecast accuracy over time? [Hard]
+
+Save each night's forecast with its date, and a few weeks later compare it with what actually sold: a "forecast vs actual" history per product, with error trends and alerts if accuracy drops. That's the natural next step, and the basis for drift monitoring.
 
 ---
 

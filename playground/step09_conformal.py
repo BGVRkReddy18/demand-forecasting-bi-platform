@@ -2,6 +2,8 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # lets Python find the forecastiq folder
+import os
+os.environ.setdefault("FORECASTIQ_END", "2026-10-31")   # the reference date, so your output matches the workbook
 
 import numpy as np
 from forecastiq.models import conformal_quantile, conformal_scores

@@ -1,0 +1,67 @@
+# Retrains every night and publishes fresh results for the live website.
+#
+# 1. Adds yesterday's sales (the simulator moves forward one day, the past never changes)
+# 2. Re-runs the full backtest, retrains on the last 3 years, forecasts the next 28 days
+# 3. Runs the test suite; if anything fails, nothing is published
+# 4. Publishes the results as one file to the `data` branch
+# The web app downloads that file automatically (on start-up and every 30 minutes).
+name: Daily forecast update
+
+on:
+  schedule:
+    - cron: "30 20 * * *"     # 20:30 UTC = 02:00 India time, every day
+  workflow_dispatch:            # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: write               # to publish the data branch
+  actions: write                # to keep this schedule switched on
+
+concurrency:
+  group: daily-forecast-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements-train.txt
+
+      - name: Retrain and forecast
+        run: python -m forecastiq.pipeline
+
+      - name: Test before publishing
+        run: pytest -q
+
+      - name: Bundle the results
+        run: python -m forecastiq.store
+
+      - name: Publish to the data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir publish && cp dist/artifacts.json.gz publish/
+          python -c "import json; m=json.load(open('artifacts/meta.json')); print('Data up to', m['data_end'], '| forecast', m['forecast_window'][0], 'to', m['forecast_window'][1], '| trained', m['generated_at'])" | tee publish/LATEST.txt
+          cd publish
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -q -m "Forecast update: $(cat LATEST.txt)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      # GitHub pauses scheduled jobs in public repositories after 60 days without
+      # activity. Re-enabling the workflow on every run keeps the schedule alive.
+      - name: Keep the daily schedule switched on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/update-forecasts.yml/enable" || true
