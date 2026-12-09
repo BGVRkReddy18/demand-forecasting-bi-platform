@@ -4,7 +4,7 @@ Every number below comes from the reference run (data up to 31 Oct 2026; reprodu
 
 ## Resume entry
 
-**Demand Forecasting & Business Intelligence Platform** | Python, scikit-learn, NumPy, pandas, SciPy, Flask, JavaScript, Docker | [live link] | [GitHub link]
+**Demand Forecasting & Business Intelligence Platform** | Python, scikit-learn, NumPy, pandas, SciPy, Flask, JavaScript, Docker | https://forecastiq-2864.onrender.com | https://github.com/BGVRkReddy18/demand-forecasting-bi-platform
 
 - Built an end-to-end retail demand forecasting system for 180 SKU-store series (197K daily records, simulated with known ground truth), cutting forecast error 34% against a seasonal-naive benchmark (WAPE 39.1% to 25.9%, MASE 0.71) in a rolling-origin backtest.
 - Trained a global gradient-boosting model with a leakage-safe direct 28-day horizon and produced calibrated 80% prediction intervals using conformalised quantile regression (78.7% empirical coverage).

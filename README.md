@@ -2,7 +2,11 @@
 
 Forecasts daily demand for 180 SKU-store series 28 days ahead with calibrated uncertainty, then turns the forecasts into replenishment and pricing decisions behind a web dashboard. **It retrains itself every night**, so the live site always forecasts the next four weeks from today, and the Trends page lets anyone look back over every previous month.
 
-**Live demo:** _add your URL here after deploying_
+**Live demo:** [https://forecastiq-2864.onrender.com](https://forecastiq-2864.onrender.com)
+
+[![Open the live dashboard](https://img.shields.io/badge/Live%20demo-Open%20ForecastIQ-2a78d6?style=for-the-badge)](https://forecastiq-2864.onrender.com)
+
+> Hosted on Render's free plan: if nobody has visited for a while, the first load can take up to a minute while the server wakes up.
 
 ![Overview](docs/overview.png)
 
